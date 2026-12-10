@@ -1,0 +1,209 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------------------------------------------------------------------------
+   SmartLearn AI design tokens (spec §4).
+   Light values are the spec's suggested palette; dark values are the calm
+   inversion used for the optional dark theme.
+--------------------------------------------------------------------------- */
+:root {
+  --bg: #f7f8fc;
+  --surface: #ffffff;
+  --surface-2: #f1f2f8;
+  --ink: #171923;
+  --muted: #667085;
+  --faint: #98a2b3;
+  --line: #e6e8ef;
+  --line-strong: #d5d9e4;
+
+  --primary: #5b5ce2;
+  --primary-hover: #4849c8;
+  --primary-soft: #eeeefc;
+  --primary-ring: rgba(91, 92, 226, 0.35);
+
+  --accent: #18a999;
+  --accent-soft: #e4f5f3;
+
+  --success: #16865b;
+  --success-soft: #e6f4ee;
+  --warning: #b7791f;
+  --warning-soft: #faf3e3;
+  --danger: #d64545;
+  --danger-soft: #fbebeb;
+
+  --shadow-card: 0 1px 2px rgba(23, 25, 35, 0.04), 0 1px 3px rgba(23, 25, 35, 0.03);
+  --shadow-pop: 0 8px 28px rgba(23, 25, 35, 0.14);
+}
+
+.dark {
+  --bg: #0f1017;
+  --surface: #171923;
+  --surface-2: #1e2130;
+  --ink: #f2f3f8;
+  --muted: #9aa1b2;
+  --faint: #6a7183;
+  --line: #2a2d3a;
+  --line-strong: #3a3e50;
+
+  --primary: #7b7cf0;
+  --primary-hover: #9394f4;
+  --primary-soft: #23244a;
+  --primary-ring: rgba(123, 124, 240, 0.4);
+
+  --accent: #2cc2b0;
+  --accent-soft: #12312e;
+
+  --success: #3dbe8d;
+  --success-soft: #12291f;
+  --warning: #d9a04a;
+  --warning-soft: #2e2415;
+  --danger: #e46060;
+  --danger-soft: #321919;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+
+  --radius-card: 14px;
+  --radius-input: 9px;
+}
+
+html {
+  color-scheme: light;
+}
+.dark html,
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--primary-soft);
+  color: var(--ink);
+}
+.dark ::selection {
+  background: var(--primary);
+  color: #fff;
+}
+
+/* Visible, consistent keyboard focus everywhere (spec §10). */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Respect reduced-motion preferences (spec §10). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Flashcard flip: 3D transform used only in study mode. */
+.flip-scene {
+  perspective: 1600px;
+}
+.flip-inner {
+  transform-style: preserve-3d;
+  transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.flip-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+.flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.flip-face-back {
+  transform: rotateY(180deg);
+}
+
+/* Thin, quiet scrollbars for panels with long content. */
+.quiet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.quiet-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.quiet-scroll::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 8px;
+}
+
+/* Skeleton shimmer */
+@keyframes sl-shimmer {
+  0% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+  }
+}
+.skeleton {
+  background: var(--surface-2);
+  border-radius: 8px;
+  animation: sl-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes sl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise-in {
+  animation: sl-rise 0.28s ease-out both;
+}
