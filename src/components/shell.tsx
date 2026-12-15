@@ -9,18 +9,23 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CircleHelp,
+  Clapperboard,
   FileText,
   LayoutGrid,
   LibraryBig,
   ListChecks,
   LogOut,
-  Search,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   Sparkles,
+  Sun,
   TrendingUp,
   UserRound,
 } from "lucide-react";
 import { api } from "@/lib/client";
+import { applyTheme, getStoredTheme, type ThemePref } from "@/lib/theme";
 import { relativeDate } from "@/lib/shared";
 import { AiChatLauncher } from "./ai-chat";
 import { Badge, Button, IconButton, cn } from "./ui";
@@ -59,6 +64,7 @@ const NAV = [
   { href: "/quizzes", label: "Quizzes", icon: ListChecks },
   { href: "/plans", label: "Learning Plans", icon: FileText },
   { href: "/progress", label: "Progress", icon: TrendingUp },
+  { href: "/newsfeed", label: "Campus Feed", icon: Clapperboard },
 ];
 
 function NavItem({
@@ -124,8 +130,19 @@ function SidebarContent({
 
   return (
     <div className="flex h-full flex-col">
-      <div className={cn("flex items-center justify-between px-4 pb-3 pt-5", collapsed && "justify-center px-2")}>
-        {!collapsed ? <Wordmark /> : (
+      {/* Same height as the topbar (h-14) so their bottom borders form one
+          continuous line across the whole app. */}
+      <div className={cn("flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line px-4", collapsed && "justify-center px-2")}>
+        {!collapsed ? (
+          <>
+            <Wordmark />
+            {onCollapse && (
+              <IconButton label="Minimize sidebar" onClick={onCollapse} className="-mr-1.5">
+                <PanelLeftClose size={17} aria-hidden />
+              </IconButton>
+            )}
+          </>
+        ) : (
           <Link href="/dashboard" aria-label="SmartLearn AI home" className="rounded-[8px] p-1"><LogoMark /></Link>
         )}
       </div>
@@ -285,17 +302,52 @@ function NotificationsMenu() {
   );
 }
 
-function Topbar({ user, onOpenMobileNav }: { user: SafeUser; onOpenMobileNav: () => void }) {
-  const router = useRouter();
-  const [query, setQuery] = useState("");
-  const { push } = useToast();
+/* Quick light/dark toggle for the topbar. If the stored preference is
+ * "system", it resolves to the effective scheme first, then flips it. The
+ * choice is saved locally (and best-effort to the server so Settings stays
+ * in sync). */
+function ThemeToggle() {
+  const [pref, setPref] = useState<ThemePref>("system");
 
-  const submitSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
-    if (q.length === 0) return;
-    router.push(`/library?q=${encodeURIComponent(q)}`);
+  useEffect(() => {
+    setPref(getStoredTheme());
+  }, []);
+
+  const toggle = () => {
+    const effective =
+      pref === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : pref;
+    const next: ThemePref = effective === "dark" ? "light" : "dark";
+    applyTheme(next);
+    setPref(next);
+    // Best-effort sync with Settings → Appearance.
+    void api.patch("/api/auth/me", { preferences: { theme: next } }).catch(() => undefined);
   };
+
+  const isDark = pref === "dark" || (pref === "system" && typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  return (
+    <IconButton
+      label={isDark ? "Switch to light theme" : "Switch to dark theme"}
+      onClick={toggle}
+    >
+      {isDark ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
+    </IconButton>
+  );
+}
+
+function Topbar({
+  user,
+  onOpenMobileNav,
+  sidebarCollapsed,
+  onToggleSidebar,
+}: {
+  user: SafeUser;
+  onOpenMobileNav: () => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+}) {
+  const router = useRouter();
+  const { push } = useToast();
 
   const signOut = async () => {
     try {
@@ -317,27 +369,19 @@ function Topbar({ user, onOpenMobileNav }: { user: SafeUser; onOpenMobileNav: ()
         <LayoutGrid size={19} aria-hidden />
       </button>
 
-      <form role="search" onSubmit={submitSearch} className="relative hidden max-w-md flex-1 sm:block">
-        <Search size={15} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-        <label htmlFor="global-search" className="sr-only">
-          Search your library
-        </label>
-        <input
-          id="global-search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search decks, notes, sources…"
-          className="h-9 w-full rounded-input border border-line bg-surface pl-9 pr-3 text-sm text-ink placeholder:text-faint focus:border-primary"
-        />
-      </form>
+      {/* When the sidebar rail is collapsed, its expand control lives here. */}
+      {sidebarCollapsed && (
+        <IconButton
+          label="Expand sidebar"
+          onClick={onToggleSidebar}
+          className="hidden lg:inline-flex"
+        >
+          <PanelLeftOpen size={18} aria-hidden />
+        </IconButton>
+      )}
 
       <div className="ml-auto flex items-center gap-1.5">
-        <Link href="/create" className="mr-1 hidden lg:inline-flex">
-          <Button size="sm">
-            <Sparkles size={15} aria-hidden />
-            Create
-          </Button>
-        </Link>
+        <ThemeToggle />
         <NotificationsMenu />
         <DropdownMenu
           align="end"
@@ -364,6 +408,7 @@ function Topbar({ user, onOpenMobileNav }: { user: SafeUser; onOpenMobileNav: ()
 /* ---------------------------- Mobile nav ---------------------------- */
 
 const MORE_ITEMS = [
+  { href: "/newsfeed", label: "Campus Feed", icon: Clapperboard },
   { href: "/quizzes", label: "Quizzes", icon: ListChecks },
   { href: "/plans", label: "Learning Plans", icon: FileText },
   { href: "/settings", label: "Settings", icon: Settings },
@@ -611,7 +656,12 @@ export function AppShell({ user, children }: { user: SafeUser; children: ReactNo
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar user={user} onOpenMobileNav={() => setMobileNav(true)} />
+        <Topbar
+          user={user}
+          onOpenMobileNav={() => setMobileNav(true)}
+          sidebarCollapsed={collapsed}
+          onToggleSidebar={toggleCollapse}
+        />
         <main className="flex-1 pb-24 lg:pb-8">{children}</main>
       </div>
 

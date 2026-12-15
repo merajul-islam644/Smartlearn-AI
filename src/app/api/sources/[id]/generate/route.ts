@@ -83,6 +83,6 @@ export async function POST(req: Request, { params }: Params) {
     });
     saveDb(db);
 
-    return json({ item }, 201);
+    return json({ item, notice: result.notice }, 201);
   });
 }

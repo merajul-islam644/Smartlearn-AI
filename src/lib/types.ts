@@ -134,6 +134,35 @@ export interface AppEvent {
   createdAt: string;
 }
 
+/* --------------------------- community newsfeed --------------------------- */
+
+export interface FeedComment {
+  id: string;
+  userId: string;
+  authorName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface FeedMedia {
+  kind: "video" | "image" | "youtube";
+  /** Upload file name under data/uploads (served via /api/media/). */
+  src?: string;
+  /** YouTube video id for link posts. */
+  youtubeId?: string;
+}
+
+export interface FeedPost {
+  id: string;
+  userId: string;
+  authorName: string;
+  text: string;
+  media?: FeedMedia;
+  likes: string[];
+  comments: FeedComment[];
+  createdAt: string;
+}
+
 export interface UserPreferences {
   language: string;
   difficulty: Difficulty;
@@ -171,4 +200,5 @@ export interface Db {
   reviews: FlashcardReview[];
   studySessions: StudySession[];
   events: AppEvent[];
+  posts: FeedPost[];
 }

@@ -22,6 +22,9 @@ export interface GenerateResult {
   generator: "extractive" | "llm";
   cards?: Flashcard[];
   notes?: { summary: string[]; sections: NotesSection[] };
+  /** Set when an LLM was configured but failed and the offline generator
+   * stepped in — surfaced to the learner so nothing is silently downgraded. */
+  notice?: string;
 }
 
 const AMOUNT_TARGETS: Record<GenerateConfig["amount"], number> = {
@@ -45,8 +48,29 @@ export async function generateMaterial(
   config: GenerateConfig,
 ): Promise<GenerateResult> {
   if (aiAvailable()) {
-    const result = await aiGenerate(sections, config);
-    return { generator: "llm", ...result };
+    try {
+      const result = await aiGenerate(sections, config);
+      return { generator: "llm", ...result };
+    } catch (err) {
+      // The provider was configured but failed (bad key, gateway down,
+      // invalid output). Degrade honestly to the offline generator instead
+      // of failing the whole request — the UI shows the notice.
+      const detail =
+        err instanceof Error && "code" in err
+          ? (err as Error & { hint?: string }).message
+          : err instanceof Error
+            ? err.message
+            : "Unknown provider error";
+      const offline =
+        config.output === "deck"
+          ? { cards: extractiveDeck(sections, config) }
+          : { notes: extractiveNotes(sections) };
+      return {
+        generator: "extractive",
+        ...offline,
+        notice: `The AI provider failed (${detail}) — the offline generator produced this draft instead.`,
+      };
+    }
   }
   if (config.output === "deck") {
     return { generator: "extractive", cards: extractiveDeck(sections, config) };

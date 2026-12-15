@@ -42,6 +42,11 @@ Study → Track retention → Review again.**
    them it's a labeled offline assistant that answers from your real data. The panel
    has a kebab menu with New chat, Chat history, and Configuration views (history and
    config are stored only in your browser).
+8. **Campus Feed** — a community feed in the sidebar: post text, photo uploads
+   (up to 10 MB), video uploads (up to 100 MB, streamed with HTTP Range support so
+   seeking works), or YouTube links (watch/Shorts/youtu.be). Like, comment, and
+   delete your own posts; a Reels button opens a full-screen vertical viewer for
+   every post with video.
 
 ## Stack and how it maps to the spec (§13)
 
@@ -53,7 +58,7 @@ Study → Track retention → Review again.**
 | Auth.js | Session-cookie auth with bcrypt hashing (`src/lib/session.ts`) | Same ownership model; swap for Auth.js later |
 | Redis + BullMQ | In-process async pipeline with persistent status | Status lives in the store, so jobs are re-attachable; move `pipeline.ts` to BullMQ when scaling |
 | Readability extraction | Cheerio-based readability-style extractor (`src/lib/extract.ts`) | Real fetch + section detection, works on Wikipedia/docs |
-| LLM generation | Provider-agnostic adapter + deterministic offline generator | Set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` env vars for real LLM output. Without them, the offline extractive generator runs (labeled in the UI) — every card’s answer is a sentence from your source, nothing invented |
+| LLM generation | Provider-agnostic adapter + deterministic offline generator | Two gateway styles supported via `.env.local` (gitignored, server-only): **Anthropic-compatible** — `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL` (e.g. a LiteLLM gateway serving GLM models) — or **OpenAI-compatible** — `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. Without either, the offline extractive generator runs (labeled in the UI) — every card’s answer is a sentence from your source, nothing invented |
 
 ## Honesty rules implemented (spec §8, §11)
 

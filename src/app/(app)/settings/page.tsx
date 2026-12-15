@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Download, Monitor, Moon, Sun } from "lucide-react";
 import { api, RequestFailed } from "@/lib/client";
+import { applyTheme } from "@/lib/theme";
 import { Button, Field, Select, TextInput, cn } from "@/components/ui";
 import { ConfirmDialog, useToast } from "@/components/overlays";
 import { PageContainer, PageHeader } from "@/components/shell";
@@ -337,18 +338,6 @@ export default function SettingsPage() {
       />
     </PageContainer>
   );
-}
-
-function applyTheme(theme: UserPreferences["theme"]) {
-  try {
-    localStorage.setItem("sl-theme", theme);
-  } catch {
-    // storage unavailable
-  }
-  const dark =
-    theme === "dark" ||
-    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.classList.toggle("dark", dark);
 }
 
 function Toggle({

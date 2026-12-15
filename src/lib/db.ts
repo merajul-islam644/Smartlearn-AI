@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type {
   AppEvent,
   Db,
+  FeedPost,
   FlashcardReview,
   LibraryItem,
   Source,
@@ -29,6 +30,7 @@ function emptyDb(): Db {
     reviews: [],
     studySessions: [],
     events: [],
+    posts: [],
   };
 }
 

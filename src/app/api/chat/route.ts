@@ -1,11 +1,13 @@
 import { readDb, userItem, userSource } from "@/lib/db";
 import { apiError, badFields, json, readJson, withUser } from "@/lib/api-helpers";
-import { aiAvailable } from "@/lib/ai";
+import { aiAvailable, callLLM } from "@/lib/ai";
+import { buildChatSystem } from "@/lib/chat-context";
 import type { ChatLink } from "@/lib/chat-types";
 import type { LibraryItem, User } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+
 
 /* AI chat assistant (spec §1: contextual, explainable, controllable).
  * - With AI_API_KEY/AI_BASE_URL/AI_MODEL configured: real LLM replies, grounded
@@ -263,77 +265,15 @@ async function llmReply(
   deck: LibraryItem | undefined,
   viewingTitle: string | undefined,
 ): Promise<{ reply: string; links: ChatLink[]; mode: "llm" }> {
-  const db = readDb();
-  const decks = db.items.filter(
-    (i) => i.userId === user.id && i.status === "saved" && i.type === "deck",
-  );
-  const now = Date.now();
-  const librarySummary = [
-    `Learner: ${user.name}.`,
-    decks.length > 0
-      ? `Saved decks: ${decks
-          .map((d) => {
-            const c = deckDueCounts(d, now);
-            return `“${d.title}” (${c.total} cards, ${c.due} due)`;
-          })
-          .join("; ")}.`
-      : "The learner has no saved decks yet.",
-    deck
-      ? `Current deck “${deck.title}”: ${(deck.cards ?? []).length} cards, ${deckDueCounts(deck, now).due} due now.`
-      : viewingTitle
-        ? `The learner is viewing “${viewingTitle}”.`
-        : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  const system = [
-    "You are the SmartLearn AI study assistant inside a learning workspace.",
-    "Help the learner decide what to study, explain concepts from their material when they ask, and explain how spaced repetition works.",
-    "Be concise: 1–3 short paragraphs maximum. Plain verbs, no filler.",
-    "You may only reference the learner’s decks, sources, and stats listed below — never invent decks, scores, or citations. If asked about material you don’t have, say so and suggest creating a source for it.",
-    librarySummary,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const system = buildChatSystem(user, deck, viewingTitle);
 
   try {
-    const res = await fetch(
-      `${process.env.AI_BASE_URL!.replace(/\/$/, "")}/chat/completions`,
-      {
-        method: "POST",
-        signal: AbortSignal.timeout(45_000),
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${process.env.AI_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: process.env.AI_MODEL,
-          temperature: 0.5,
-          max_tokens: 500,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: message },
-          ],
-        }),
-      },
-    );
-    if (!res.ok) {
-      return {
-        reply: `The AI provider answered with HTTP ${res.status}. Try again in a moment — or ask the offline assistant’s staples: “what should I study”.`,
-        links: [],
-        mode: "llm",
-      };
-    }
-    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-    const reply = data.choices?.[0]?.message?.content?.trim();
-    if (!reply) {
-      return {
-        reply: "The AI provider returned an empty reply. Try rephrasing your question.",
-        links: [],
-        mode: "llm",
-      };
-    }
+    const reply = await callLLM({
+      system,
+      maxTokens: 700,
+      temperature: 0.5,
+      messages: [{ role: "user", content: message }],
+    });
     const links: ChatLink[] = [];
     if (deck) links.push({ label: `Open “${deck.title}”`, href: `/flashcards/decks/${deck.id}` });
     return { reply, links, mode: "llm" };

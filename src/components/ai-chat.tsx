@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Bot,
+  Copy,
   History,
   MoreVertical,
   Plus,
@@ -16,7 +17,7 @@ import {
 import { api, RequestFailed } from "@/lib/client";
 import { relativeDate } from "@/lib/shared";
 import { Badge, Button, IconButton, Spinner, cn } from "./ui";
-import { ConfirmDialog, DropdownMenu } from "./overlays";
+import { ConfirmDialog, DropdownMenu, useToast } from "./overlays";
 import type { ChatLink } from "@/lib/chat-types";
 
 /* Floating AI assistant launcher + panel (bottom-right, above the mobile
@@ -32,6 +33,8 @@ interface Msg {
   role: "user" | "assistant";
   text: string;
   links?: ChatLink[];
+  /** Epoch ms — shown under the bubble. Absent in pre-upgrade history. */
+  at?: number;
 }
 
 interface StoredConversation {
@@ -111,6 +114,7 @@ function newId(): string {
 export function AiChatLauncher() {
   const router = useRouter();
   const pathname = usePathname();
+  const { push } = useToast();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>("chat");
   const [mode, setMode] = useState<"llm" | "offline" | null>(null);
@@ -176,23 +180,114 @@ export function AiChatLauncher() {
 
   /* ------------------------------ actions ------------------------------ */
 
+  /** Real-time reply: consumes the SSE stream and types the answer into the
+   * panel live. Returns the streamed text (with its timestamp), or null when
+   * streaming isn't available (no provider / non-SSE response) so the caller
+   * falls back to the request/response route. */
+  const streamReply = async (
+    message: string,
+    context: Record<string, unknown>,
+  ): Promise<{ text: string; at?: number } | null> => {
+    let res: Response;
+    try {
+      res = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, ...context }),
+      });
+    } catch {
+      return null;
+    }
+    if (!res.ok || !res.body) return null;
+    if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return null;
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let full = "";
+    let assistantAt: number | undefined;
+    let streamError: string | null = null;
+
+    const appendChunk = (chunk: string) => {
+      full += chunk;
+      setMessages((cur) => {
+        const last = cur[cur.length - 1];
+        if (last && last.role === "assistant") {
+          return [...cur.slice(0, -1), { ...last, text: full }];
+        }
+        assistantAt = Date.now();
+        return [...cur, { role: "assistant", text: full, at: assistantAt }];
+      });
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload) continue;
+        if (payload === "[DONE]") continue;
+        try {
+          const evt = JSON.parse(payload) as { text?: string; error?: string };
+          if (evt.error) streamError = evt.error;
+          else if (evt.text) appendChunk(evt.text);
+        } catch {
+          // partial line — ignore
+        }
+      }
+    }
+
+    if (streamError) {
+      setError(streamError);
+      return full ? { text: full, at: assistantAt } : null; // keep partial text if some arrived
+    }
+    return full.length > 0 ? { text: full, at: assistantAt } : null;
+  };
+
   const send = async (text: string) => {
     const message = text.trim();
     if (message.length === 0 || busy) return;
     setError(null);
     setInput("");
-    const userMsg: Msg = { role: "user", text: message };
+    const userMsg: Msg = { role: "user", text: message, at: Date.now() };
     const base = [...messages, userMsg];
     setMessages(base);
     setBusy(true);
+    const context = config.includeContext ? contextRef.current : {};
+
+    // Real-time path when the AI tutor mode is active; graceful fallback to
+    // the request/response route otherwise.
+    if (mode === "llm") {
+      const streamed = await streamReply(message, context);
+      if (streamed !== null) {
+        setBusy(false);
+        requestAnimationFrame(() => inputRef.current?.focus());
+        if (config.saveHistory) {
+          const withReply: Msg[] = [
+            ...base,
+            { role: "assistant", text: streamed.text, at: streamed.at ?? Date.now() },
+          ];
+          upsertConversation(withReply);
+        }
+        return;
+      }
+    }
+
     try {
-      const context = config.includeContext ? contextRef.current : {};
       const res = await api.post<{ reply: string; links?: ChatLink[]; mode: "llm" | "offline" }>(
         "/api/chat",
         { message, ...context },
       );
       setMode(res.mode);
-      const withReply: Msg[] = [...base, { role: "assistant", text: res.reply, links: res.links }];
+      const withReply: Msg[] = [
+        ...base,
+        { role: "assistant", text: res.reply, links: res.links, at: Date.now() },
+      ];
       setMessages(withReply);
       if (config.saveHistory) upsertConversation(withReply);
     } catch (err) {
@@ -241,6 +336,31 @@ export function AiChatLauncher() {
     router.push(href);
   };
 
+  const copyMessage = async (text: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // navigator.clipboard needs a secure context (https/localhost) — this
+        // deployment is often opened over a LAN IP on plain http, so fall back
+        // to the legacy execCommand path.
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("execCommand copy returned false");
+      }
+      push("success", "Copied to clipboard");
+    } catch {
+      push("error", "Couldn’t copy", "Select the text and copy it manually.");
+    }
+  };
+
   return (
     <>
       {/* Launcher */}
@@ -268,7 +388,7 @@ export function AiChatLauncher() {
               setOpen(false);
             }
           }}
-          className="fixed right-4 bottom-[calc(7.5rem+env(safe-area-inset-bottom))] z-40 flex h-[min(560px,calc(100dvh-13rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-pop rise-in sm:right-6 sm:bottom-24"
+          className="fixed right-4 bottom-[calc(7.5rem+env(safe-area-inset-bottom))] z-40 flex h-[min(720px,calc(100dvh-11.5rem-env(safe-area-inset-bottom)))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-pop rise-in sm:right-6 sm:bottom-24 sm:h-[min(780px,calc(100dvh-10rem))]"
         >
           {/* Header: bot + title · kebab menu · close (kebab sits left of the X) */}
           <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 py-3">
@@ -363,6 +483,23 @@ export function AiChatLauncher() {
                       )}
                     >
                       {m.text}
+                    </div>
+                    {/* Time + copy, aligned with the bubble's side */}
+                    <div className={cn("mt-1 flex items-center gap-1", m.role === "user" ? "flex-row-reverse" : "flex-row")}>
+                      {m.at && (
+                        <span className="text-[10.5px] leading-none text-faint">
+                          {new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void copyMessage(m.text)}
+                        aria-label={`Copy ${m.role} message`}
+                        title="Copy"
+                        className="flex h-6 w-6 items-center justify-center rounded-[6px] text-faint transition-colors hover:bg-surface-2 hover:text-ink"
+                      >
+                        <Copy size={12} aria-hidden />
+                      </button>
                     </div>
                     {m.links && m.links.length > 0 && (
                       <div className="mt-1.5 flex max-w-[95%] flex-wrap gap-1.5">

@@ -334,7 +334,7 @@ function ReadyView({
     setGenError(null);
     setGenerating(true);
     try {
-      const res = await api.post<{ item: { id: string } }>(`/api/sources/${source.id}/generate`, {
+      const res = await api.post<{ item: { id: string }; notice?: string }>(`/api/sources/${source.id}/generate`, {
         output,
         difficulty,
         amount,
@@ -342,7 +342,11 @@ function ReadyView({
         style: output === "deck" ? style : undefined,
         language,
       });
-      pushToast("success", "Generated", "Review the draft before saving it to your library.");
+      if (res.notice) {
+        pushToast("info", "AI provider failed — used offline generator", res.notice);
+      } else {
+        pushToast("success", "Generated", "Review the draft before saving it to your library.");
+      }
       onGenerated(res.item.id);
     } catch (err) {
       setGenerating(false);

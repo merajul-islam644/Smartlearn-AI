@@ -4,12 +4,204 @@ import { freshSched } from "./schedule";
 import { similarity } from "./text";
 import type { Flashcard, GenerateConfig, NotesSection, SourceSection } from "./types";
 
-/* Provider-agnostic LLM adapter (spec §13). Any OpenAI-compatible endpoint
-   works. Without configuration, generation falls back to the offline
-   extractive generator in generate.ts — the UI labels which one ran. */
+/* Provider-agnostic LLM adapter (spec §13). Two gateway styles are supported:
+ * 1. Anthropic-compatible (ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL)
+ *    — POST {base}/v1/messages
+ * 2. OpenAI-compatible (AI_API_KEY / AI_BASE_URL / AI_MODEL)
+ *    — POST {base}/chat/completions
+ * Without any configuration, generation falls back to the offline extractive
+ * generator in generate.ts — the UI labels which one ran. Keys stay on the
+ * server via .env.local (gitignored). */
+
+export interface LlmMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export function anthropicAvailable(): boolean {
+  return Boolean(
+    process.env.ANTHROPIC_AUTH_TOKEN &&
+      process.env.ANTHROPIC_BASE_URL &&
+      process.env.ANTHROPIC_MODEL,
+  );
+}
 
 export function aiAvailable(): boolean {
-  return Boolean(process.env.AI_API_KEY && process.env.AI_BASE_URL && process.env.AI_MODEL);
+  return (
+    anthropicAvailable() ||
+    Boolean(process.env.AI_API_KEY && process.env.AI_BASE_URL && process.env.AI_MODEL)
+  );
+}
+
+function providerError(status: number, body: string): Error & { code: string; hint?: string } {
+  let detail = body.slice(0, 200);
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: string } | string };
+    if (typeof parsed.error === "string") detail = parsed.error;
+    else if (parsed.error?.message) detail = parsed.error.message;
+  } catch {
+    // keep raw slice
+  }
+  const hint =
+    status === 401 || status === 403
+      ? "The API key was rejected by the gateway. Check ANTHROPIC_AUTH_TOKEN on the server and restart."
+      : undefined;
+  return extractError(
+    "ai_provider_error",
+    `The AI provider returned HTTP ${status}. ${detail}`,
+    hint,
+  );
+}
+
+function anthropicUrl(): string {
+  const raw = (process.env.ANTHROPIC_BASE_URL ?? "").replace(/\/+$/, "");
+  return raw.endsWith("/v1") ? `${raw}/messages` : `${raw}/v1/messages`;
+}
+
+/** Single completion through whichever provider is configured. */
+export async function callLLM(opts: {
+  system?: string;
+  messages: LlmMessage[];
+  maxTokens?: number;
+  temperature?: number;
+}): Promise<string> {
+  if (anthropicAvailable()) {
+    let res: Response;
+    try {
+      res = await fetch(anthropicUrl(), {
+        method: "POST",
+        signal: AbortSignal.timeout(90_000),
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": process.env.ANTHROPIC_AUTH_TOKEN!,
+          "authorization": `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}`,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: process.env.ANTHROPIC_MODEL,
+          max_tokens: opts.maxTokens ?? 1024,
+          temperature: opts.temperature ?? 0.4,
+          ...(opts.system ? { system: opts.system } : {}),
+          messages: opts.messages,
+        }),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw extractError(
+        "ai_provider_error",
+        `The AI provider request failed. ${msg}`,
+        "The gateway may be unreachable from this server. Try again shortly.",
+      );
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw providerError(res.status, body);
+    }
+    const data = (await res.json()) as { content?: { type?: string; text?: string }[] };
+    const text = (data.content ?? [])
+      .filter((b) => b.type === "text")
+      .map((b) => b.text ?? "")
+      .join("")
+      .trim();
+    if (!text) {
+      throw extractError("ai_output_invalid", "The AI returned an empty response.", "Try again.");
+    }
+    return text;
+  }
+
+  // OpenAI-compatible gateway
+  let res: Response;
+  try {
+    res = await fetch(`${process.env.AI_BASE_URL!.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      signal: AbortSignal.timeout(90_000),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.AI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: process.env.AI_MODEL,
+        temperature: opts.temperature ?? 0.4,
+        max_tokens: opts.maxTokens ?? 1024,
+        messages: [
+          ...(opts.system ? [{ role: "system", content: opts.system }] : []),
+          ...opts.messages,
+        ],
+      }),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw extractError("ai_provider_error", `The AI provider request failed. ${msg}`);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw providerError(res.status, body);
+  }
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  const text = data.choices?.[0]?.message?.content?.trim() ?? "";
+  if (!text) {
+    throw extractError("ai_output_invalid", "The AI returned an empty response.", "Try again.");
+  }
+  return text;
+}
+
+/** Models sometimes wrap JSON in markdown fences — peel them off. */
+export function parseJsonLoose<T>(text: string): T {
+  let t = text.trim();
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) t = fence[1].trim();
+  const starts = [t.indexOf("{"), t.indexOf("]")].filter((i) => i >= 0);
+  void starts;
+  const firstObj = t.indexOf("{");
+  const firstArr = t.indexOf("[");
+  const first = [firstObj, firstArr].filter((i) => i >= 0).sort((a, b) => a - b)[0] ?? -1;
+  const last = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
+  if (first >= 0 && last > first) t = t.slice(first, last + 1);
+  return JSON.parse(t) as T;
+}
+
+/** Where the stream route should send its request (null = no provider). */
+export function llmStreamTarget(): {
+  style: "anthropic" | "openai";
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+} | null {
+  if (anthropicAvailable()) {
+    return {
+      style: "anthropic",
+      url: anthropicUrl(),
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_AUTH_TOKEN!,
+        "authorization": `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}`,
+        "anthropic-version": "2023-06-01",
+      },
+      body: {
+        model: process.env.ANTHROPIC_MODEL,
+        max_tokens: 700,
+        temperature: 0.5,
+        stream: true,
+      },
+    };
+  }
+  if (process.env.AI_API_KEY && process.env.AI_BASE_URL && process.env.AI_MODEL) {
+    return {
+      style: "openai",
+      url: `${process.env.AI_BASE_URL.replace(/\/+$/, "")}/chat/completions`,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.AI_API_KEY}`,
+      },
+      body: {
+        model: process.env.AI_MODEL,
+        max_tokens: 700,
+        temperature: 0.5,
+        stream: true,
+      },
+    };
+  }
+  return null;
 }
 
 /** Build an outline (sections) for a topic-only source, so downstream
@@ -23,53 +215,28 @@ export async function aiOutline(
   sections: import("./types").SourceSection[];
   wordCount: number;
 }> {
-  const { extractError } = await import("./extract");
-  const res = await fetch(
-    `${process.env.AI_BASE_URL!.replace(/\/$/, "")}/chat/completions`,
-    {
-      method: "POST",
-      signal: AbortSignal.timeout(90_000),
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.AI_API_KEY}`,
+  const text = await callLLM({
+    system: "You are a curriculum designer. Return ONLY valid JSON, no markdown fences.",
+    maxTokens: 2500,
+    messages: [
+      {
+        role: "user",
+        content: [
+          `Topic: ${topic}`,
+          objective ? `Learning objective: ${objective}` : "",
+          level ? `Learner level: ${level}` : "",
+          "Design 4–8 teachable sections. For each section write 2–3 explanatory paragraphs of source material the learner will study.",
+          'Respond with JSON: {"title":"...","sections":[{"title":"...","paragraphs":["...","..."]}]}',
+        ]
+          .filter(Boolean)
+          .join("\n"),
       },
-      body: JSON.stringify({
-        model: process.env.AI_MODEL,
-        temperature: 0.4,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a curriculum designer. Return ONLY valid JSON, no markdown fences.",
-          },
-          {
-            role: "user",
-            content: [
-              `Topic: ${topic}`,
-              objective ? `Learning objective: ${objective}` : "",
-              level ? `Learner level: ${level}` : "",
-              "Design 4–8 teachable sections. For each section write 2–3 explanatory paragraphs of source material the learner will study.",
-              'Respond with JSON: {"title":"...","sections":[{"title":"...","paragraphs":["...","..."]}]}',
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          },
-        ],
-        response_format: { type: "json_object" },
-      }),
-    },
-  );
-  if (!res.ok) {
-    throw extractError(
-      "ai_provider_error",
-      `The AI provider returned HTTP ${res.status}.`,
-      "Check the provider configuration and try again.",
-    );
-  }
-  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    ],
+  });
+
   let parsed: { title?: unknown; sections?: { title?: unknown; paragraphs?: unknown }[] };
   try {
-    parsed = JSON.parse(data.choices?.[0]?.message?.content ?? "");
+    parsed = parseJsonLoose(text);
   } catch {
     throw extractError("ai_output_invalid", "The AI response was not valid JSON.", "Try again.");
   }
@@ -145,51 +312,11 @@ export async function aiGenerate(
           material,
         ].join("\n");
 
-  let content: string;
-  try {
-    const res = await fetch(
-      `${process.env.AI_BASE_URL!.replace(/\/$/, "")}/chat/completions`,
-      {
-        method: "POST",
-        signal: AbortSignal.timeout(90_000),
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${process.env.AI_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: process.env.AI_MODEL,
-          temperature: 0.4,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          response_format: { type: "json_object" },
-        }),
-      },
-    );
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw extractError(
-        "ai_provider_error",
-        `The AI provider returned HTTP ${res.status}.`,
-        body.slice(0, 200) || "Check the provider configuration and try again.",
-      );
-    }
-    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-    content = data.choices?.[0]?.message?.content ?? "";
-  } catch (err) {
-    if (err instanceof Error && "code" in err) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
-    throw extractError(
-      "ai_provider_error",
-      `The AI provider request failed. ${msg}`,
-      "Generation can be retried, or use the offline generator by clearing the AI configuration.",
-    );
-  }
+  const content = await callLLM({ system, messages: [{ role: "user", content: user }], maxTokens: 4000 });
 
   let parsed: { cards?: RawCard[]; summary?: unknown; sections?: unknown };
   try {
-    parsed = JSON.parse(content);
+    parsed = parseJsonLoose(content);
   } catch {
     throw extractError(
       "ai_output_invalid",
